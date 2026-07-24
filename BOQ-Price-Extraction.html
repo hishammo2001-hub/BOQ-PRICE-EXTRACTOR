@@ -262,15 +262,15 @@
     <h2><span class="badge b1">1</span>Upload Excel File</h2>
     <div id="dropzone">
       <div class="icon">📊</div>
-      <p>Drag your Excel file here, or click to browse</p>
+      <p>Drag one or more Excel files here, or click to browse</p>
       <p class="fname" id="fname"></p>
-      <input type="file" id="fileInput" accept=".xlsx,.xls,.xlsm">
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.xlsm" multiple>
     </div>
 
     <div class="divider">or import from an image</div>
 
     <div class="ocr-box">
-      <p> For <b>Photo or Screenshot</b>, Click in The Link To Convert Photo into Table and Paste It Below Ya Ahmed XD:</p>
+      <p>📷 Have a <b>photo or screenshot</b> of a price list instead of an Excel file? This page can't read images directly, but a free website can turn the image into text you can paste back here:</p>
       <div class="ocr-actions">
         <a href="https://extracttable.com/" target="_blank" rel="noopener" class="btn btn-secondary">1. Open ExtractTable ↗</a>
         <a href="https://drive.google.com/" target="_blank" rel="noopener" class="btn btn-secondary">Or use Google Drive OCR ↗</a>
@@ -279,6 +279,9 @@
       <textarea id="ocrPaste" placeholder="Paste the text/table copied from the OCR site here..."></textarea>
       <div class="ocr-actions">
         <button class="btn btn-primary" id="btnParseOcr" type="button">2. Add Pasted Table to Results</button>
+      </div>
+      <p class="ocr-hint">This automatically tells the "Price" column apart from the "Total" column using the quantity, so it won't grab the line total by mistake — it also works with tabs, commas, or multiple spaces between columns.</p>
+      <div id="ocrStatus"></div>
     </div>
   </div>
 
@@ -288,8 +291,8 @@
       <div class="field">
         <label>Show price in</label>
         <div class="toggle">
-          <button id="btnEGP" class="active" type="button">Egyptian Pound (EGP)</button>
-          <button id="btnUSD" type="button">US Dollar (USD)</button>
+          <button id="btnEGP" class="active" type="button"> Egyptian Pound (EGP)</button>
+          <button id="btnUSD" type="button"> US Dollar (USD)</button>
         </div>
       </div>
       <div class="field">
@@ -338,10 +341,10 @@ dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
 dropzone.addEventListener('drop', e => {
   e.preventDefault();
   dropzone.classList.remove('drag');
-  if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
 });
 fileInput.addEventListener('change', e => {
-  if (e.target.files.length) handleFile(e.target.files[0]);
+  if (e.target.files.length) handleFiles(e.target.files);
 });
 
 btnEGP.addEventListener('click', () => { currency = 'EGP'; btnEGP.classList.add('active'); btnUSD.classList.remove('active'); render(); });
@@ -400,7 +403,7 @@ function parseLineByLine(text){
     }
 
     if (description && !isNaN(unitPrice) && unitPrice > 0){
-      items.push({ code, brand: '', description, priceEGP: unitPrice, sheet: 'Pasted Image', multiSheet: true });
+      items.push({ code, brand: '', description, priceEGP: unitPrice, origin: 'image', source: 'Pasted Image' });
     }
   });
   return items;
@@ -482,39 +485,70 @@ function parsePastedTable(text){
     const priceNum = parseFloat(priceRaw);
     if (descText && !isNaN(priceNum) && priceNum > 0){
       items.push({
-        sheet: 'Pasted Image',
+        origin: 'image',
+        source: 'Pasted Image',
         code: codeCol !== -1 ? (row[codeCol] || '').trim() : '',
         brand: brandCol !== -1 ? (row[brandCol] || '').trim() : '',
         description: descText,
-        priceEGP: priceNum,
-        multiSheet: true
+        priceEGP: priceNum
       });
     }
   }
   return items;
 }
 
-function handleFile(file){
-  fname.textContent = file.name;
+function readFileAsWorkbook(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try{
+        const data = new Uint8Array(e.target.result);
+        const wb = XLSX.read(data, {type:'array'});
+        resolve(wb);
+      }catch(err){
+        reject(err);
+      }
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function handleFiles(fileList){
+  const files = Array.from(fileList);
+  fname.textContent = files.length === 1
+    ? files[0].name
+    : files.length + ' files: ' + files.map(f => f.name).join(', ');
   setStep(2);
-  const reader = new FileReader();
-  reader.onload = (e) => {
+
+  const excelItems = [];
+  const errors = [];
+
+  for (const file of files){
     try{
-      const data = new Uint8Array(e.target.result);
-      const wb = XLSX.read(data, {type:'array'});
-      rawItems = extractItems(wb);
-      render();
-      setStep(3);
+      const wb = await readFileAsWorkbook(file);
+      const items = extractItems(wb, files.length > 1 ? file.name : null);
+      excelItems.push(...items);
     }catch(err){
-      resultsArea.innerHTML = '<div class="error">Could not read the file. Make sure it is a valid Excel file (.xlsx). Error: '+ (err.message||err) +'</div>';
+      errors.push(file.name + ': ' + (err.message || err));
     }
-  };
-  reader.readAsArrayBuffer(file);
+  }
+
+  // Keep any items already added from a pasted image, add the newly parsed Excel items
+  rawItems = rawItems.filter(i => i.origin === 'image').concat(excelItems);
+
+  if (errors.length){
+    resultsArea.innerHTML = '<div class="error">Could not read ' + errors.length + ' file(s):<br>' + errors.map(escapeHtml).join('<br>') + '</div>';
+    if (excelItems.length) render(); // still show what we could parse, below the error on next render call
+  } else {
+    render();
+  }
+  setStep(3);
 }
 
 function norm(v){ return String(v == null ? '' : v).trim().toLowerCase(); }
 
-function extractItems(wb){
+function extractItems(wb, fileName){
   const items = [];
   const multiSheet = wb.SheetNames.length > 1;
 
@@ -542,6 +576,8 @@ function extractItems(wb){
     }
     if (headerRowIdx === -1) return;
 
+    const sourceLabel = [fileName, multiSheet ? sheetName : null].filter(Boolean).join(' — ') || sheetName || 'Excel';
+
     for (let r = headerRowIdx + 1; r < grid.length; r++){
       const row = grid[r] || [];
       const desc = row[descCol];
@@ -552,13 +588,13 @@ function extractItems(wb){
         const codeVal = codeCol !== -1 ? row[codeCol] : null;
         const brandVal = brandCol !== -1 ? row[brandCol] : null;
         items.push({
-          sheet: sheetName,
+          origin: 'excel',
+          source: sourceLabel,
           ser: serCol !== -1 ? row[serCol] : null,
           code: codeVal == null ? '' : String(codeVal).trim(),
           brand: brandVal == null ? '' : String(brandVal).trim(),
           description: descText,
-          priceEGP: priceNum,
-          multiSheet
+          priceEGP: priceNum
         });
       }
     }
@@ -576,7 +612,7 @@ function render(){
     return;
   }
   const rate = parseFloat(rateInput.value) || 1;
-  const showMultiSheet = rawItems.some(i => i.multiSheet) && new Set(rawItems.map(i=>i.sheet)).size > 1;
+  const showSource = new Set(rawItems.map(i => i.source || '')).size > 1;
 
   let html = '';
   html += '<div class="meta-row">';
@@ -586,7 +622,7 @@ function render(){
 
   html += '<div class="table-scroll"><table><thead><tr>';
   html += '<th style="width:40px">#</th>';
-  if (showMultiSheet) html += '<th>Sheet</th>';
+  if (showSource) html += '<th>Source</th>';
   html += '<th>Code</th>';
   html += '<th>Brand</th>';
   html += '<th>Product Name</th>';
@@ -597,7 +633,7 @@ function render(){
     const val = currency === 'EGP' ? item.priceEGP : item.priceEGP / rate;
     html += '<tr>';
     html += '<td class="idx">' + (i+1) + '</td>';
-    if (showMultiSheet) html += '<td class="idx">' + item.sheet + '</td>';
+    if (showSource) html += '<td class="idx">' + escapeHtml(item.source || '') + '</td>';
     html += '<td class="idx">' + escapeHtml(item.code || '—') + '</td>';
     html += '<td class="idx">' + escapeHtml(item.brand || '—') + '</td>';
     html += '<td class="desc">' + escapeHtml(item.description) + '</td>';
