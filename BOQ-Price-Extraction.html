@@ -77,7 +77,7 @@
     margin:14px 0 0; font-size:12.5px; font-weight:700; letter-spacing:.02em;
     color:#fff; opacity:.9; display:inline-flex; align-items:center; gap:6px;
   }
-  .credit::before{content:"    "; font-size:12px;}     
+  .credit::before{content:"👤"; font-size:12px;}
 
   .stepper{display:flex; align-items:center; gap:0; margin:22px 0 26px;}
   .step{display:flex; align-items:center; gap:10px; flex:1;}
@@ -235,7 +235,7 @@
 
   <div class="hero">
     <div class="hero-inner">
-      <span class="eyebrow"> BOQ Price Extractor</span>
+      <span class="eyebrow">⚡ BOQ Price Extractor</span>
       <h1>Extract Product Names & Prices</h1>
       <p class="credit">Created by: Eng. Hesham Mohamed</p>
     </div>
@@ -270,16 +270,17 @@
     <div class="divider">or import from an image</div>
 
     <div class="ocr-box">
-      <p> For <b>Photo or Screenshot</b>, Click in The Link To Convert Photo into Table and Paste It Below Ya Ahmed XD:</p>
+      <p>📷 Have a <b>photo or screenshot</b> of a price list instead of an Excel file? This page can't read images directly, but a free website can turn the image into text you can paste back here:</p>
       <div class="ocr-actions">
         <a href="https://extracttable.com/" target="_blank" rel="noopener" class="btn btn-secondary">1. Open ExtractTable ↗</a>
-        <a href="https://drive.google.com/" target="_blank" rel="noopener" class="btn btn-secondary">2. open Google Drive ↗</a>
+        <a href="https://drive.google.com/" target="_blank" rel="noopener" class="btn btn-secondary">Or use Google Drive OCR ↗</a>
       </div>
-      <p style="margin-bottom:10px;"><b>ExtractTable.com</b> allows u to get 2 photos into tables & <b>Google Drive</b> if sheet on Google DOCS </p>
+      <p style="margin-bottom:10px;"><b>ExtractTable.com</b> is built specifically for pulling tables out of images (keeps Price and Total as separate columns, unlike plain OCR) — upload the image, then copy the result. <b>Google Drive</b> alternative: upload the image → right-click → Open with → Google Docs → it OCRs the image into text below it → copy that text. Paste whichever you get below.</p>
       <textarea id="ocrPaste" placeholder="Paste the text/table copied from the OCR site here..."></textarea>
       <div class="ocr-actions">
         <button class="btn btn-primary" id="btnParseOcr" type="button">2. Add Pasted Table to Results</button>
       </div>
+      <p class="ocr-hint">This automatically tells the "Price" column apart from the "Total" column using the quantity, so it won't grab the line total by mistake — it also works with tabs, commas, or multiple spaces between columns.</p>
       <div id="ocrStatus"></div>
     </div>
   </div>
@@ -290,8 +291,8 @@
       <div class="field">
         <label>Show price in</label>
         <div class="toggle">
-          <button id="btnEGP" class="active" type="button">Egyptian Pound (EGP)</button>
-          <button id="btnUSD" type="button">US Dollar (USD)</button>
+          <button id="btnEGP" class="active" type="button">🇪🇬 Egyptian Pound (EGP)</button>
+          <button id="btnUSD" type="button">💵 US Dollar (USD)</button>
         </div>
       </div>
       <div class="field">
@@ -533,12 +534,12 @@ async function handleFiles(fileList){
     }
   }
 
-  // Keep any items already added from a pasted image, replace previous Excel-derived items
+  // Keep any items already added from a pasted image, add the newly parsed Excel items
   rawItems = rawItems.filter(i => i.origin === 'image').concat(excelItems);
 
   if (errors.length){
     resultsArea.innerHTML = '<div class="error">Could not read ' + errors.length + ' file(s):<br>' + errors.map(escapeHtml).join('<br>') + '</div>';
-    if (excelItems.length) render();
+    if (excelItems.length) render(); // still show what we could parse, below the error on next render call
   } else {
     render();
   }
@@ -546,6 +547,14 @@ async function handleFiles(fileList){
 }
 
 function norm(v){ return String(v == null ? '' : v).trim().toLowerCase(); }
+
+// Header words that mark a column as "not a description" — dedicated numeric/attribute
+// columns we never want to guess as the product-name column.
+const NON_DESC_KEYWORDS = ['dry cost','vat','installation','concept','profit','unit rate','total price','qty','unit','code','brand'];
+// A column only qualifies as a text/description candidate if a decent share of its
+// filled values contain actual letters (Latin or Arabic) — plain serial numbers like
+// "1.1" or "1.2" don't count.
+const LETTER_RE = /[A-Za-z\u0600-\u06FF]/;
 
 function extractItems(wb, fileName){
   const items = [];
@@ -557,6 +566,7 @@ function extractItems(wb, fileName){
     if (!grid.length) return;
 
     let headerRowIdx = -1, descCol = -1, priceCol = -1, serCol = -1, codeCol = -1, brandCol = -1;
+    let headerRow = null;
     for (let r = 0; r < grid.length; r++){
       const row = grid[r] || [];
       let dCol = -1, pCol = -1, sCol = -1, cCol = -1, bCol = -1;
@@ -568,30 +578,98 @@ function extractItems(wb, fileName){
         if (t.includes('code') && cCol === -1) cCol = c;
         if (t.includes('brand') && bCol === -1) bCol = c;
       });
-      if (dCol !== -1 && pCol !== -1){
-        headerRowIdx = r; descCol = dCol; priceCol = pCol; serCol = sCol; codeCol = cCol; brandCol = bCol;
+      // A price column ("Dry Cost") is the one thing we truly require to call this a
+      // header row — a literal "Description" column is nice to have but not mandatory,
+      // since sheets get restructured (columns renamed/deleted) and still have real data.
+      if (pCol !== -1){
+        headerRowIdx = r; priceCol = pCol; descCol = dCol; serCol = sCol; codeCol = cCol; brandCol = bCol; headerRow = row;
         break;
       }
     }
     if (headerRowIdx === -1) return;
 
+    // No dedicated "Description" column — guess the best text column(s) instead of
+    // skipping the whole sheet.
+    let labelCol = -1;
+    let useSynthetic = false;
+    if (descCol === -1){
+      const candidates = [];
+      (headerRow || []).forEach((cell, c) => {
+        if (c === priceCol || c === codeCol || c === brandCol) return;
+        const t = norm(cell);
+        if (NON_DESC_KEYWORDS.some(k => t.includes(k))) return;
+        candidates.push(c);
+      });
+
+      const scored = candidates.map(c => {
+        let filled = 0, total = 0, textLen = 0, letterHits = 0;
+        for (let r = headerRowIdx + 1; r < grid.length; r++){
+          const v = (grid[r] || [])[c];
+          total++;
+          if (v !== null && v !== undefined && String(v).trim() !== ''){
+            filled++;
+            const s = String(v).trim();
+            textLen += s.length;
+            if (LETTER_RE.test(s)) letterHits++;
+          }
+        }
+        const filledRatio = total ? filled / total : 0;
+        const avgLen = filled ? textLen / filled : 0;
+        const letterRatio = filled ? letterHits / filled : 0;
+        return { c, filledRatio, avgLen, letterRatio, score: filledRatio * 1000 + avgLen };
+      }).filter(x => x.letterRatio > 0.3) // drop columns that are really just numbers (e.g. item serials)
+        .sort((a, b) => b.score - a.score);
+
+      if (scored.length){
+        descCol = scored[0].c;
+        if (scored.length > 1) labelCol = scored[1].c;
+      } else if (brandCol !== -1 || codeCol !== -1){
+        // Nothing text-like left at all — fall back to Brand/Code as a stand-in name
+        // rather than dropping every row in this sheet.
+        useSynthetic = true;
+        descCol = brandCol !== -1 ? brandCol : codeCol; // just so descCol !== -1 downstream
+      }
+    }
+    if (descCol === -1 || priceCol === -1) return;
+
     const sourceLabel = [fileName, multiSheet ? sheetName : null].filter(Boolean).join(' — ') || sheetName || 'Excel';
 
+    let lastLabel = '';
     for (let r = headerRowIdx + 1; r < grid.length; r++){
       const row = grid[r] || [];
-      const desc = row[descCol];
+
+      if (labelCol !== -1){
+        const lv = row[labelCol];
+        const lvText = lv == null ? '' : String(lv).trim();
+        if (lvText && isNaN(parseFloat(lvText))) lastLabel = lvText;
+      }
+
       const price = row[priceCol];
-      const descText = desc == null ? '' : String(desc).trim();
       const priceNum = typeof price === 'number' ? price : parseFloat(price);
+
+      const codeVal = codeCol !== -1 ? row[codeCol] : null;
+      const brandVal = brandCol !== -1 ? row[brandCol] : null;
+      const codeText = codeVal == null ? '' : String(codeVal).trim();
+      const brandText = brandVal == null ? '' : String(brandVal).trim();
+
+      let descText;
+      if (useSynthetic){
+        descText = [brandText, codeText].filter(Boolean).join(' - ');
+      } else {
+        const desc = row[descCol];
+        descText = desc == null ? '' : String(desc).trim();
+        if (labelCol !== -1 && lastLabel && lastLabel.toLowerCase() !== descText.toLowerCase()){
+          descText = descText ? (lastLabel + ' - ' + descText) : lastLabel;
+        }
+      }
+
       if (descText && !isNaN(priceNum) && priceNum > 0){
-        const codeVal = codeCol !== -1 ? row[codeCol] : null;
-        const brandVal = brandCol !== -1 ? row[brandCol] : null;
         items.push({
           origin: 'excel',
           source: sourceLabel,
           ser: serCol !== -1 ? row[serCol] : null,
-          code: codeVal == null ? '' : String(codeVal).trim(),
-          brand: brandVal == null ? '' : String(brandVal).trim(),
+          code: codeText,
+          brand: brandText,
           description: descText,
           priceEGP: priceNum
         });
