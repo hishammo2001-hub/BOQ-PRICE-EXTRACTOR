@@ -558,7 +558,15 @@ const LETTER_RE = /[A-Za-z\u0600-\u06FF]/;
 
 // Sheets that should never be scanned for prices, regardless of what they contain.
 // Matched by normalized (trimmed, lowercased) sheet name.
-const EXCLUDED_SHEETS = ['pipe & fitting', 'valves'];
+const EXCLUDED_SHEETS = ['pipe & fitting', 'valves', 'total'];
+
+// Columns that clearly represent a *downstream/derived* figure (already marked up with
+// VAT, profit, installation...) — never treat these as the base price, even though
+// their names contain "price"/"cost".
+const PRICE_EXCLUDE_KEYWORDS = ['unit rate', 'total price', 'concept cost'];
+// Base-price column names, most specific/reliable first. The first pattern that
+// matches (scanning left to right, best priority wins) is used.
+const PRICE_KEYWORDS = ['dry cost','cost per unit','price per unit','unit price','sub price','subprice','net price','base price','price','cost'];
 
 function extractItems(wb, fileName){
   const items = [];
@@ -574,18 +582,22 @@ function extractItems(wb, fileName){
     let headerRow = null;
     for (let r = 0; r < grid.length; r++){
       const row = grid[r] || [];
-      let dCol = -1, pCol = -1, sCol = -1, cCol = -1, bCol = -1;
+      let dCol = -1, pCol = -1, pPriority = Infinity, sCol = -1, cCol = -1, bCol = -1;
       row.forEach((cell, c) => {
         const t = norm(cell);
+        if (!t) return;
         if (t.includes('description') && dCol === -1) dCol = c;
-        if (t.includes('dry cost') && pCol === -1) pCol = c;
+        if (!PRICE_EXCLUDE_KEYWORDS.some(k => t.includes(k))){
+          const idx = PRICE_KEYWORDS.findIndex(k => t.includes(k));
+          if (idx !== -1 && idx < pPriority){ pPriority = idx; pCol = c; }
+        }
         if ((t === 'ser.' || t === 'ser' || t === 'item') && sCol === -1) sCol = c;
         if (t.includes('code') && cCol === -1) cCol = c;
         if (t.includes('brand') && bCol === -1) bCol = c;
       });
-      // A price column ("Dry Cost") is the one thing we truly require to call this a
-      // header row — a literal "Description" column is nice to have but not mandatory,
-      // since sheets get restructured (columns renamed/deleted) and still have real data.
+      // A base-price column (Dry Cost / Price / Cost per Unit / ...) is the one thing we
+      // truly require to call this a header row — a literal "Description" column is nice
+      // to have but not mandatory, since sheets get restructured and still have real data.
       if (pCol !== -1){
         headerRowIdx = r; priceCol = pCol; descCol = dCol; serCol = sCol; codeCol = cCol; brandCol = bCol; headerRow = row;
         break;
