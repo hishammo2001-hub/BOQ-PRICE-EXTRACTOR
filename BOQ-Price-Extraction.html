@@ -556,11 +556,16 @@ const NON_DESC_KEYWORDS = ['dry cost','vat','installation','concept','profit','u
 // "1.1" or "1.2" don't count.
 const LETTER_RE = /[A-Za-z\u0600-\u06FF]/;
 
+// Sheets that should never be scanned for prices, regardless of what they contain.
+// Matched by normalized (trimmed, lowercased) sheet name.
+const EXCLUDED_SHEETS = ['pipe & fitting', 'valves'];
+
 function extractItems(wb, fileName){
   const items = [];
   const multiSheet = wb.SheetNames.length > 1;
 
   wb.SheetNames.forEach(sheetName => {
+    if (EXCLUDED_SHEETS.includes(norm(sheetName))) return;
     const ws = wb.Sheets[sheetName];
     const grid = XLSX.utils.sheet_to_json(ws, {header:1, defval:null, raw:true});
     if (!grid.length) return;
